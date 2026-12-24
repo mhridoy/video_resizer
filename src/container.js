@@ -1,6 +1,6 @@
 import { safeInvoiceNumber } from '../shared/invoice-documents.mjs';
 import { fileKind, safeRelativePath, extensionOf, replaceExtension } from '../shared/fit-size.mjs';
-import { CATEGORIES, parseContainer, detectContainer, categorize, standardPath, importableFromZip, allocateBudget, SHARE_WEIGHT, isChatTranscript, safeIdentifier, uniqueOutputName, SHIPPING_DOCUMENTS } from '../shared/container.mjs';
+import { CATEGORIES, parseContainer, standardPath, importableFromZip, allocateBudget, SHARE_WEIGHT, isChatTranscript, safeIdentifier, uniqueOutputName, SHIPPING_DOCUMENTS } from '../shared/container.mjs';
 import { shrinkFile, cancelShrink } from './shrink.js';
 import { icon } from './icons.js';
 import { LOADING_STAGES } from '../shared/loading-photos.mjs';
@@ -9,7 +9,9 @@ import { analyzeShipment, shipmentAIStatus } from './shipment-ai.js';
 import { fingerprintPhoto } from './photo-fingerprint.js';
 import { readPhoto } from './photo-source.js';
 import { mapLimit, photoConcurrency } from '../shared/parallel.mjs';
-import { detectShipmentText, resolveShipmentGroup } from '../shared/shipment-detection.mjs';
+import { resolveShipmentGroup } from '../shared/shipment-detection.mjs';
+import { fileNameEvidence, nameTime } from '../shared/file-names.mjs';
+import { resolveChatImport } from '../shared/chat-media.mjs';
 
 const $ = id => document.getElementById(id);
 const native = window.desktop;
@@ -124,8 +126,9 @@ async function addFiles(input) {
       const kind = fileKind(path);
       if (kind === 'skip' || !file.size || isChatTranscript(path) || (!sourceFolder && known.has(`${path}|${file.size}`))) continue;
       known.add(`${path}|${file.size}`);
-      const evidence = detectShipmentText(path);
-      const item = { id: nextId++, file, path, kind, category: kind === 'video' ? 'videos' : evidence.category || categorize(path), documentType: evidence.documentType, invoiceNumber: evidence.invoiceNumber, hasQrCode: false, container: detectContainer(path), evidence, seal: '', status: 'queued', progress: 0, included: true, stage: '' };
+      // Only the name itself: the ZIP around it is named after a chat, not after its contents.
+      const { evidence, ...named } = fileNameEvidence(path);
+      const item = { id: nextId++, file, path, kind, ...named, hasQrCode: named.category === 'vat', evidence, seal: '', status: 'queued', progress: 0, included: true };
       items.push(item); addedItems.push(item);
     }
     await markDuplicates(addedItems);
@@ -260,11 +263,12 @@ function resolveSources() {
     if (!sources.has(source)) sources.set(source, []);
     sources.get(source).push(item);
   }
-  for (const group of sources.values()) resolveShipmentGroup(group, group[0].file.transcript || '').forEach((value, index) => {
+  for (const group of sources.values()) resolveChatImport(group, group[0].file.transcript || '', resolveShipmentGroup, item => item.path).forEach((value, index) => {
     const item = group[index];
     if (!item.manualContainer) item.container = value.container;
     if (!item.manualSeal) item.seal = value.seal;
     item.trailer = value.trailer;
+    item.chatOrder = value.chatOrder;
     item.review = value.review || item.review;
   });
   // A second seal photo whose serial was only partly legible ("8936" of AKS48936).
@@ -273,9 +277,12 @@ function resolveSources() {
     if (item.category === 'photos' && serial.length >= 4 && item.sealDigits?.some(digits => serial.includes(digits) || digits.includes(serial))) item.category = 'seals';
   }
 }
+// Files are numbered in the order they were sent: by the chat, else by the time in the name.
+const sentRank = item => item.chatOrder !== undefined ? [0, item.chatOrder] : nameTime(item.path) ? [1, nameTime(item.path)] : [2, 0];
 function sortItems() {
+  const sent = new Map(items.map(item => [item, sentRank(item)]));
   const order = Object.fromEntries(CATEGORIES.map((category, index) => [category.id, index]));
-  items.sort((a, b) => containerOf(a).localeCompare(containerOf(b)) || order[a.category] - order[b.category] || a.path.localeCompare(b.path, undefined, { numeric: true }));
+  items.sort((a, b) => containerOf(a).localeCompare(containerOf(b)) || order[a.category] - order[b.category] || sent.get(a)[0] - sent.get(b)[0] || sent.get(a)[1] - sent.get(b)[1] || a.path.localeCompare(b.path, undefined, { numeric: true }));
 }
 
 function saveBlob(blob, filename) {
@@ -296,7 +303,7 @@ function resultText(item) {
 function rowFor(item) {
   if (!item.row) {
     const tr = el('tr');
-    const file = el('td', 'cell-file');
+    const fileCell = el('td'), file = el('div', 'cell-file'); fileCell.append(file);
     const fileIcon = el('span', `file-icon ${item.kind}`); fileIcon.innerHTML = icon(KIND_ICON[item.kind]);
     const names = el('div', 'file-names');
     const name = el('strong', '', item.path.split('/').pop()); name.title = item.path;
@@ -355,16 +362,19 @@ function rowFor(item) {
     download.innerHTML = `${icon('arrow-down')}<span>Save</span>`;
     download.onclick = () => { saveBlob(item.output, item.sendName.split('/').pop()); item.saved = true; setStatus(`Saved ${item.sendName.split('/').pop()}.`); };
     send.append(download);
-    tr.append(file, container, category, size, result, send);
-    item.row = { tr, container, containerInput, sealInput, detectionNote, folder, invoiceInput, documentSelect, stageSelect, included, includeLabel, selectionNote, select, size, badge, detail, bar, download };
+    tr.append(fileCell, container, category, size, result, send);
+    item.row = { tr, container, containerInput, sealInput, detectionNote, name, folder, invoiceInput, documentSelect, stageSelect, included, includeLabel, selectionNote, select, size, badge, detail, bar, download };
   }
-  const { tr, container, containerInput, sealInput, detectionNote, folder, invoiceInput, documentSelect, stageSelect, included, includeLabel, selectionNote, select, size, badge, detail, bar, download } = item.row;
+  const { tr, container, containerInput, sealInput, detectionNote, name, folder, invoiceInput, documentSelect, stageSelect, included, includeLabel, selectionNote, select, size, badge, detail, bar, download } = item.row;
   const id = containerOf(item);
   containerInput.value = id === 'Unassigned' ? '' : id; containerInput.disabled = busy || folderReplaced;
   sealInput.value = sealOf(item); sealInput.disabled = busy || folderReplaced;
   detectionNote.textContent = [item.review || (!item.container && !defaultContainer() ? 'Container not detected' : !sealOf(item) ? 'Seal number optional' : 'Verify detected numbers'), trailerOf(item) && `Trailer ${trailerOf(item)}`].filter(Boolean).join(' · ');
-  folder.textContent = item.sendName || item.path;
-  folder.title = item.sendName || item.path;
+  // Once prepared, the name it is sent under leads and the original one follows it.
+  const original = item.path.split('/').pop();
+  name.textContent = item.sendName || original;
+  folder.textContent = item.sendName ? `was ${original}` : item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
+  folder.title = item.path;
   invoiceInput.hidden = !['invoices','vat','packing'].includes(item.category); invoiceInput.value = item.invoiceNumber || ''; invoiceInput.disabled = busy || folderReplaced;
   documentSelect.hidden = item.category !== 'shipping'; documentSelect.disabled = busy || folderReplaced; documentSelect.value = item.documentType || 'SHIPPING_DOC';
   const selecting = false;
@@ -389,13 +399,12 @@ function render() {
   $('cp-dropzone').classList.toggle('compact', items.length > 0);
   const counts = Object.fromEntries(CATEGORIES.map(category => [category.id, 0]));
   items.forEach(item => { counts[item.category]++; });
-  $('cp-categories').replaceChildren(...CATEGORIES.map(category => {
-    const chip = el('span', `chip${counts[category.id] ? '' : ' empty'}`); chip.append(el('b', '', String(counts[category.id])), document.createTextNode(` ${category.label}`)); return chip;
+  $('cp-categories').replaceChildren(...CATEGORIES.filter(category => counts[category.id]).map(category => {
+    const chip = el('span', 'chip'); chip.append(el('b', '', String(counts[category.id])), document.createTextNode(` ${category.label}`)); return chip;
   }));
   $('cp-categories').hidden = !items.length;
   const containers = new Set(items.map(containerOf));
   $('cp-total').textContent = items.length ? `${items.filter(item => item.included !== false).length} kept / ${items.length} files · ${containers.size} ${containers.size === 1 ? 'container' : 'containers'} · ${formatSize(items.reduce((sum, item) => sum + item.file.size, 0))}` : 'No files imported';
-  $('cp-count').textContent = String(items.length);
   $('cp-start').disabled = busy || folderReplaced || !items.some(item => item.included !== false);
   $('cp-clear').disabled = busy || (!items.length && !sourceFolder);
   $('cp-pick-files').disabled = busy || Boolean(sourceFolder);
@@ -435,13 +444,13 @@ async function prepareFiles(automatic = false) {
   if (!automatic && pending() && !confirm('Prepare the files again? Downloads you have not saved will be replaced.')) return;
   if ($('cp-ai').checked) {
     cancelled = false; setBusy(true);
-    try { await readAI(); resolveSources(); }
+    try { await readAI(); resolveSources(); sortItems(); }
     catch (error) { analysisProblem = cancelled ? 'AI analysis cancelled.' : error.message; setStatus(analysisProblem); return; }
     finally { setBusy(false); }
     if (cancelled) return;
   } else {
     analysisProblem = ''; cancelled = false; setBusy(true);
-    try { await readLocalItems(items); resolveSources(); renderChecklist(); }
+    try { await readLocalItems(items); resolveSources(); sortItems(); renderChecklist(); }
     catch (error) { setStatus(`Local reading unavailable: ${error.message}`); return; }
     finally { setBusy(false); }
     if (cancelled) return;
@@ -548,20 +557,17 @@ function renderPacks(budget) {
   const totalBytes = zipBytes(allFiles);
   const missing = items.filter(item => item.included !== false && !item.output);
   packageReady = Boolean(ready && !missing.length && !cancelled && !analysisProblem && !importWarnings.length && totalBytes <= budget);
-  const emails = packageReady ? 1 : 0;
   const reduced = items.filter(item => item.included !== false && item.status === 'done');
   const before = reduced.reduce((sum, item) => sum + item.file.size, 0), after = reduced.reduce((sum, item) => sum + item.output.size, 0);
   $('cp-results-title').textContent = packageReady ? `${ready} files ready · one email` : 'Package incomplete — needs attention';
-  $('cp-results-sub').textContent = `Whole batch: ${(totalBytes / 1_000_000).toFixed(2)} / ${(budget / 1_000_000).toFixed(2)} MB, including ZIP headers. ${packageReady ? 'All containers share this one budget.' : totalBytes > budget ? 'Above the total limit; increase the limit or reduce the selection.' : `${missing.length} files unfinished. ${analysisProblem}`}`;
-  const stats = [[ready, 'Files ready'], [emails, emails === 1 ? 'Email' : 'Emails'], [failed.length, 'Need attention'], [before ? `${Math.round((1 - after / before) * 100)}%` : '—', 'Size saved']];
-  $('cp-stats').replaceChildren(...stats.map(([value, label]) => { const box = el('div', 'stat'); box.append(el('strong', '', String(value)), el('span', '', label)); return box; }));
+  $('cp-results-sub').textContent = `Whole batch: ${(totalBytes / 1_000_000).toFixed(2)} / ${(budget / 1_000_000).toFixed(2)} MB, including ZIP headers. ${packageReady ? `${before ? `${Math.round((1 - after / before) * 100)}% smaller than the originals.` : ""}` : totalBytes > budget ? 'Above the total limit; increase the limit or reduce the selection.' : `${missing.length} files unfinished. ${analysisProblem}`}`;
   const cards = packs.map(pack => {
     const card = el('article', 'pack');
     const head = el('div', 'pack-head');
     const total = pack.files.reduce((sum, file) => sum + file.size, 0);
     const title = el('div'); title.append(el('h3', 'mono', pack.container), el('p', '', `${pack.files.length} files · ${formatSize(total)} · part of the combined email`));
     const actions = el('div', 'pack-actions');
-    const each = el('button', 'btn btn-primary'); each.innerHTML = `${icon('arrow-down')}<span>Save ${pack.files.length} files</span>`;
+    const each = el('button', 'btn btn-secondary'); each.innerHTML = `${icon('arrow-down')}<span>Save ${pack.files.length} files</span>`;
     each.onclick = () => saveFiles(pack.files, `${pack.container}: `);
     const zip = el('button', 'btn btn-secondary'); zip.innerHTML = `${icon('file')}<span>ZIP</span>`;
     zip.title = 'One ZIP of this container, for upload portals';
@@ -584,6 +590,9 @@ function renderPacks(budget) {
   $('cp-packs').replaceChildren(...cards);
   $('cp-replace-folder').hidden = !replaceMode() || !packageReady || !sourceFolder || folderReplaced;
   $('cp-save-folder').hidden = folderReplaced || !packageReady || !(native?.pickSaveFolder || window.showDirectoryPicker);
+  // One main action: saving to a folder where that is possible, downloading where it is not.
+  $('cp-download-all').classList.toggle('btn-primary', $('cp-save-folder').hidden);
+  $('cp-download-all').classList.toggle('btn-secondary', !$('cp-save-folder').hidden);
   $('cp-download-all').hidden = !packageReady; $('cp-zip-all').hidden = !packageReady;
   $('cp-results').hidden = false;
   $('cp-results').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -858,7 +867,7 @@ function renderEmailText(byContainer) {
     const old = box.querySelector(`[data-container="${CSS.escape(id)}"]`);
     if (old && old.dataset.key === key) { cards.push(old); continue; }
     const card = el('div', 'email-text'); card.dataset.container = id; card.dataset.key = key;
-    const subject = el('textarea', 'mono-input'); subject.value = text.subject; subject.rows = 3; subject.setAttribute('aria-label', `Email subject for ${id}`);
+    const subject = el('textarea', 'mono-input'); subject.value = text.subject; subject.rows = 1; subject.setAttribute('aria-label', `Email subject for ${id}`);
     const body = el('textarea', 'mono-input'); body.value = text.body; body.rows = text.body.split('\n').length; body.setAttribute('aria-label', `Email body for ${id}`);
     const copy = (label, field) => {
       const button = el('button', 'btn btn-secondary btn-sm', label);
@@ -870,7 +879,7 @@ function renderEmailText(byContainer) {
       return button;
     };
     const actions = el('div', 'email-actions'); actions.append(copy('Copy subject', subject), copy('Copy body', body));
-    card.append(el('span', 'field-label', 'Subject'), subject, el('span', 'field-label', 'Body'), body, actions);
+    card.append(el('span', 'field-label', byContainer.size > 1 ? `Email subject for ${id}` : 'Email subject'), subject, el('span', 'field-label', 'Email body'), body, actions);
     cards.push(card);
   }
   box.replaceChildren(...cards);
