@@ -50,26 +50,40 @@ export function detectContainer(path) {
   return found.find(item => item.valid) || found[0] || null;
 }
 
+// Whole words only: "Kolkata" is not a kata (scale) slip and "Billal" is not a bill.
 const RULES = [
-  ['weight', /weigh|weight|w[\s_-]?slip|scale|vgm|tare|gross|kanta|kata|bridge|ticket/i],
-  ['invoice', /invoice|\binv[\s_\-.]?\d|\binv\b|commercial|proforma|\bpi[\s_-]?\d|bill(?![\s_-]*of[\s_-]*lading)|receipt|challan/i],
-  ['documents', /packing|lading|\bb[\s_-]?l\b|\bbl[\s_-]?\d|booking|seal|\beir\b|certificate|\bcoo\b|customs|declaration|manifest/i],
+  ['weight', /\b(?:weigh\w*|w[\s-]?slip|scales?|vgm|tare|gross|kanta|kata|tickets?)\b/i],
+  ['invoices', /\b(?:invoices?\d*|inv[\s.-]*\d\w*|inv|commercial|proforma|pi[\s-]?\d\w*|bills?(?![\s-]*of[\s-]*lading)|receipts?|challans?)\b/i],
+  ['documents', /\b(?:packing|lading|b[\s-]?l|bl[\s-]?\d\w*|booking|seal|eir|certificate|coo|customs|declaration|manifest)\b/i],
+];
+// A folder sorts its files only when it is named for one kind ("Invoices", "04_Weight_Tickets").
+// "WhatsApp Chat with …", a person or a load is not a document type.
+const FOLDERS = [
+  ['weight', /^(?:weigh(?:t|bridge|ing)?s?(?: (?:tickets?|slips?))?|(?:kanta|kata)(?: slips?)?|vgm)$/i],
+  ['packing', /^pack(?:ing)? ?lists?$/i],
+  ['invoices', /^(?:commercial |proforma |vat )?(?:invoices?|inv|bills?|challans?|receipts?)$/i],
+  ['seals', /^seals?(?: photos?)?$/i],
 ];
 
 // Suggests a category from the file name and type. Users can change it before processing.
 export function categorize(path) {
-  const name = String(path).split(/[\\/]/).pop();
+  const segments = String(path).split(/[\\/]/).map(part => part.replace(/_+/g, ' '));
+  const name = segments.pop();
   const kind = fileKind(name);
-  if (kind !== 'video' && /pack(?:ing)?[\s_-]*list/i.test(name)) return 'packing';
-  if (kind === 'image' && /\bseal\b/i.test(name.replace(/_/g, ' '))) return 'seals';
-  for (const [id, pattern] of RULES) {
-    // Photos of seals or bookings are still load photos; only scanned invoices/tickets change category.
-    if (id === 'documents' && (kind === 'image' || kind === 'video')) continue;
-    if (pattern.test(name) || pattern.test(path)) return id === 'invoice' ? 'invoices' : id;
-  }
   if (kind === 'video') return 'videos';
-  if (kind === 'image') return 'photos';
-  return 'documents';
+  if (/\bpack(?:ing)?[\s-]*list/i.test(name)) return 'packing';
+  if (kind === 'image' && /\bseal\b/i.test(name)) return 'seals';
+  for (const [id, pattern] of RULES) {
+    // Photos of bookings are still load photos; only scanned invoices/tickets change category.
+    if (id === 'documents' && kind === 'image') continue;
+    if (pattern.test(name)) return id;
+  }
+  for (const segment of segments.reverse()) {
+    const folder = segment.replace(/^[\d\s.-]+/, '').trim();
+    const match = FOLDERS.find(([id, pattern]) => pattern.test(folder) && (id !== 'seals' || kind === 'image'));
+    if (match) return match[0];
+  }
+  return kind === 'image' ? 'photos' : 'documents';
 }
 
 // All outputs live directly in the selected folder / ZIP root.

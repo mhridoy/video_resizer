@@ -1,39 +1,52 @@
 import './style.css';
-import { icon, hydrateIcons } from './icons.js';
+import { hydrateIcons } from './icons.js';
 const $ = id => document.getElementById(id);
 const tools = [
-  { id: 'container', name: 'Container Load Pack', category: 'logistics', icon: 'container', description: 'Fit a container\u2019s load photos, videos, invoices and weight tickets into one 24 MB email, named and grouped.', badge: 'Featured' },
-  { id: 'video-compress', name: 'Compress video', category: 'video', icon: 'compress', description: 'Reduce file size with a balanced H.264 profile.' },
-  { id: 'video', name: 'Resize video', category: 'video', icon: 'resize', description: 'Scale to 1080p, 720p or 480p while keeping proportions.' },
-  { id: 'video-trim', name: 'Trim video', category: 'video', icon: 'scissors', description: 'Cut clips to a start and end time.' },
-  { id: 'video-mute', name: 'Remove audio', category: 'video', icon: 'mute', description: 'Strip the audio track from videos.' },
-  { id: 'image', name: 'Resize image', category: 'image', icon: 'image', description: 'Fit images within maximum dimensions.' },
-  { id: 'image-compress', name: 'Compress image', category: 'image', icon: 'compress', description: 'Reduce JPG and WebP file size at the same dimensions.' },
-  { id: 'image-convert', name: 'Convert image', category: 'image', icon: 'convert', description: 'Convert between JPG, PNG and WebP.' },
-  { id: 'merge', name: 'Merge PDF', category: 'pdf', icon: 'merge', description: 'Combine several PDFs into one document.' },
-  { id: 'compress', name: 'Compress PDF', category: 'pdf', icon: 'file', description: 'Lossless or image-based PDF compression.' },
-  { id: 'split', name: 'Split PDF', category: 'pdf', icon: 'split', description: 'Extract page ranges or split every page.' },
-  { id: 'rotate', name: 'Rotate PDF', category: 'pdf', icon: 'rotate', description: 'Rotate all or selected pages.' },
-  { id: 'image-scan', name: 'Scan document', category: 'pdf', icon: 'file', description: 'Turn phone photos of weight tickets and invoices into clean PDF scans.', badge: 'New' },
-  { id: 'images-pdf', name: 'Images to PDF', category: 'pdf', icon: 'images-pdf', description: 'Create one PDF from a set of images.' }
+  { id: 'container', name: 'Container Load Pack', category: 'logistics', description: 'Fit a container\u2019s load photos, videos, invoices and weight tickets into one 24 MB email, named and grouped.' },
+  { id: 'video-compress', name: 'Compress video', category: 'video', description: 'Reduce file size with a balanced H.264 profile.' },
+  { id: 'video', name: 'Resize video', category: 'video', description: 'Scale to 1080p, 720p or 480p while keeping proportions.' },
+  { id: 'video-trim', name: 'Trim video', category: 'video', description: 'Cut clips to a start and end time.' },
+  { id: 'video-mute', name: 'Remove audio', category: 'video', description: 'Strip the audio track from videos.' },
+  { id: 'image', name: 'Resize image', category: 'image', description: 'Fit images within maximum dimensions.' },
+  { id: 'image-compress', name: 'Compress image', category: 'image', description: 'Reduce JPG and WebP file size at the same dimensions.' },
+  { id: 'image-convert', name: 'Convert image', category: 'image', description: 'Convert between JPG, PNG and WebP.' },
+  { id: 'merge', name: 'Merge PDF', category: 'pdf', description: 'Combine several PDFs into one document.' },
+  { id: 'compress', name: 'Compress PDF', category: 'pdf', description: 'Lossless or image-based PDF compression.' },
+  { id: 'split', name: 'Split PDF', category: 'pdf', description: 'Extract page ranges or split every page.' },
+  { id: 'rotate', name: 'Rotate PDF', category: 'pdf', description: 'Rotate all or selected pages.' },
+  { id: 'image-scan', name: 'Scan document', category: 'pdf', description: 'Turn phone photos of weight tickets and invoices into clean PDF scans.' },
+  { id: 'images-pdf', name: 'Images to PDF', category: 'pdf', description: 'Create one PDF from a set of images.' }
 ];
-const CATEGORY_TITLES = { all: 'All tools', logistics: 'Container pack', video: 'Video tools', image: 'Image tools', pdf: 'PDF tools' };
+const CATEGORY_TITLES = { all: 'Other tools', logistics: 'Container pack', video: 'Video tools', image: 'Image tools', pdf: 'PDF tools' };
 let category = 'all', activeTool, videoModule, toolkitModule, containerModule, navigationEpoch = 0;
 const running = new Set();
 const flash = message => { $('app-notice').textContent = message; $('app-notice').hidden = false; };
 for (const kind of ['video', 'tool', 'container']) window.addEventListener(`${kind}-busy`, e => { if (e.detail) running.add(kind); else running.delete(kind); });
 function renderTools() {
   const query = $('tool-search').value.trim().toLowerCase();
-  const filtered = tools.filter(t => (category === 'all' || t.category === category) && `${t.name} ${t.description} ${t.category}`.toLowerCase().includes(query));
-  $('tool-grid').replaceChildren(...filtered.map(t => {
-    const button = document.createElement('button'); button.className = `tool-card ${t.category}${t.badge ? ' featured' : ''}`; button.dataset.tool = t.id;
-    button.innerHTML = `<div class="card-top"><span class="tool-icon">${icon(t.icon)}</span>${t.badge ? `<span class="tool-badge">${t.badge}</span>` : ''}</div><h3>${t.name}</h3><p>${t.description}</p><span class="card-arrow">${icon('arrow-up-right')}</span>`;
-    button.onclick = () => navigate(t.id); return button;
-  }));
+  // The container tool opens the page; it joins the list only when asked for.
+  const filtered = tools.filter(t => (category === 'all' ? t.category !== 'logistics' || query : t.category === category) && `${t.name} ${t.description} ${t.category}`.toLowerCase().includes(query));
+  const groups = [...new Set(filtered.map(t => t.category))].map(id => {
+    const group = document.createElement('section'); group.className = 'tool-group';
+    const heading = document.createElement('h3'); heading.textContent = { logistics: 'Container', video: 'Video', image: 'Image', pdf: 'PDF' }[id];
+    group.append(heading, ...filtered.filter(t => t.category === id).map(t => {
+      const button = document.createElement('button'); button.className = 'tool-row'; button.dataset.tool = t.id;
+      const name = document.createElement('strong'), text = document.createElement('span');
+      name.textContent = t.name; text.textContent = t.description; button.append(name, text);
+      button.onclick = () => navigate(t.id); return button;
+    }));
+    return group;
+  });
+  $('tool-grid').replaceChildren(...groups);
   $('no-tools').hidden = filtered.length > 0;
-  $('directory-title').textContent = CATEGORY_TITLES[category];
+  $('directory-title').textContent = query ? 'Matching tools' : CATEGORY_TITLES[category];
   $('tool-match-count').textContent = `${filtered.length} ${filtered.length === 1 ? 'tool' : 'tools'}`;
-  document.querySelectorAll('[data-category]').forEach(el => { const selected = el.dataset.category === category; el.classList.toggle('active', selected); if (el.classList.contains('filter-tab')) el.setAttribute('aria-pressed', selected); });
+  markNav();
+}
+// The tool that is open decides the highlighted tab; on the home page, the chosen filter does.
+function markNav() {
+  const current = activeTool?.category || category;
+  document.querySelectorAll('[data-category]').forEach(el => { el.classList.toggle('active', el.dataset.category === current); el.toggleAttribute('aria-current', el.dataset.category === current); });
 }
 function setAddress(id) { if (!window.desktop) history.replaceState(null, '', id ? `#${id}` : location.pathname + location.search); }
 async function navigate(id, { address = true } = {}) {
@@ -41,7 +54,7 @@ async function navigate(id, { address = true } = {}) {
   const token = ++navigationEpoch;
   const selected = tools.find(t => t.id === id);
   $('app-notice').hidden = true;
-  if (!selected) { document.title = 'Binary Beat — File preparation, done locally'; activeTool = undefined; $('home-panel').hidden = false; $('workspace-panel').hidden = true; if (address) setAddress(); window.scrollTo({ top: 0, behavior: 'instant' }); return; }
+  if (!selected) { document.title = 'Binary Beat — container files, ready to email'; activeTool = undefined; renderTools(); $('home-panel').hidden = false; $('workspace-panel').hidden = true; if (address) setAddress(); window.scrollTo({ top: 0, behavior: 'instant' }); return; }
   try {
     const video = selected.category === 'video', fit = selected.category === 'logistics';
     if (video) videoModule = await (videoModule || import('./main.js'));
@@ -51,12 +64,10 @@ async function navigate(id, { address = true } = {}) {
     if (video) { if (videoModule.activateVideoTool(selected.id) === false) return; }
     else if (fit) containerModule.activateContainerTool();
     else if (toolkitModule.activateTool(selected.id) === false) return;
-    activeTool = selected;
+    activeTool = selected; markNav();
     $('home-panel').hidden = true; $('workspace-panel').hidden = false;
     $('video-panel').hidden = !video; $('tools-panel').hidden = video || fit; $('container-panel').hidden = !fit;
     $('workspace-title').textContent = selected.name; $('workspace-description').textContent = selected.description;
-    $('workspace-category').textContent = fit ? 'Logistics' : CATEGORY_TITLES[selected.category];
-    $('workspace-icon').className = `tool-icon ${selected.category}`; $('workspace-icon').innerHTML = icon(selected.icon);
     document.title = `${selected.name} — Binary Beat`;
     if (address) setAddress(selected.id);
     window.scrollTo({ top: 0, behavior: 'instant' });
